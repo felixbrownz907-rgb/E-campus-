@@ -114,6 +114,22 @@
             box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.15);
         }
 
+        .forgot-row {
+            text-align: right;
+            margin: -8px 0 18px;
+        }
+
+        .forgot-link {
+            color: #b08b00;
+            font-weight: bold;
+            font-size: 14px;
+            text-decoration: none;
+        }
+
+        .forgot-link:hover {
+            text-decoration: underline;
+        }
+
         .login-button {
             width: 100%;
             padding: 15px;
@@ -312,6 +328,13 @@
                 </div>
 
 
+                <div class="forgot-row">
+                    <a href="forgot-password.html" class="forgot-link">
+                        Forgot your password?
+                    </a>
+                </div>
+
+
                 <button
                     type="submit"
                     id="loginButton"
@@ -484,8 +507,15 @@
                                     error
                                 );
 
+                                // A suspended or graduated account is locked at sign-in, and Supabase
+                                // reports that as "User is banned" — show a clearer message instead.
+                                const isLocked =
+                                    /banned/i.test(error.message || "");
+
                                 showMessage(
-                                    error.message,
+                                    isLocked
+                                        ? "Your account is not active. If you have completed your programme or your account was suspended, please contact the admissions office."
+                                        : error.message,
                                     "error"
                                 );
 
@@ -548,7 +578,7 @@
                             ) {
 
                                 showMessage(
-                                    "Your application is still pending. Please send the K100 application form fee to 0779417675 or 0766149405 via mobile money to be approved and receive your acceptance letter.",
+                                    "Your application is still pending review by our admissions team. You will be contacted via WhatsApp once a decision has been made.",
                                     "pending"
                                 );
 
