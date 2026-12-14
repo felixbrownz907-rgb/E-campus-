@@ -19,7 +19,7 @@ body { font-family: Arial, Helvetica, sans-serif; background: #f4f6f9; color: #1
 
 .page-title { margin-bottom: 20px; }
 .page-title h2 { font-size: 28px; margin-bottom: 6px; }
-.page-title p { color: #6b7280; font-size: 14px; }
+.page-title p { color: #6b7280; font-size: 14px; line-height: 1.5; }
 
 .term-note {
     background: #eff6ff;
@@ -88,6 +88,17 @@ body { font-family: Arial, Helvetica, sans-serif; background: #f4f6f9; color: #1
 .lesson-content-panel .section-label:first-child { margin-top: 0; }
 .lesson-content-panel p { margin-bottom: 8px; white-space: pre-wrap; }
 
+.preview-note {
+    background: #ede9fe;
+    color: #6d28d9;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12px;
+    font-weight: bold;
+    line-height: 1.5;
+    margin-top: 10px;
+}
+
 .lesson-video-wrap {
     position: relative;
     width: 100%;
@@ -119,6 +130,33 @@ body { font-family: Arial, Helvetica, sans-serif; background: #f4f6f9; color: #1
 
 .mark-complete-button:disabled { opacity: 0.6; cursor: not-allowed; background: #6b7280; }
 
+/* ===== STUDY AHEAD ===== */
+
+.section-title { font-size: 21px; margin: 32px 0 6px; }
+.section-sub { color: #6b7280; font-size: 13px; line-height: 1.5; margin-bottom: 6px; }
+
+.term-heading {
+    font-size: 15px;
+    font-weight: bold;
+    color: #6d28d9;
+    margin: 20px 0 10px;
+}
+
+.ahead-card { border-left: 4px solid #8b5cf6; }
+
+.ahead-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+}
+
+.ahead-head .toggle-arrow { color: #9ca3af; font-size: 12px; }
+
+.ahead-body { display: none; margin-top: 14px; }
+.ahead-body.open { display: block; }
+
 .empty-note { color: #9ca3af; text-align: center; padding: 30px 0; }
 
 </style>
@@ -141,12 +179,14 @@ body { font-family: Arial, Helvetica, sans-serif; background: #f4f6f9; color: #1
 
     <section class="page-title">
         <h2>My Lessons</h2>
-        <p>Your courses for the current term only — tap any lesson to open it right here.</p>
+        <p>Your courses for the current term are listed first — tap any lesson to open it right here. Notes for your upcoming terms are further down, so you can study ahead.</p>
     </section>
 
     <div id="termNoteContainer"></div>
 
     <div id="coursesContainer"><p class="empty-note">Loading...</p></div>
+
+    <div id="aheadContainer"></div>
 
 </main>
 
@@ -160,6 +200,7 @@ body { font-family: Arial, Helvetica, sans-serif; background: #f4f6f9; color: #1
 let authUserId = null;
 let completedLessonIds = new Set();
 let lessonsById = {};
+let readOnlyLessonIds = new Set(); // lessons from LATER terms — read only, no progress tracking
 
 function escapeHtml(value) {
     return String(value ?? "")
@@ -231,59 +272,9 @@ async function getCurrentAcademicTermInfo(studentProfileId) {
 }
 
 
-async function startPage() {
+async function fetchModulesAndLessons(courseIds) {
 
-    const container = document.getElementById("coursesContainer");
-
-    const { data: { user }, error: authError } = await supabaseClient.auth.getUser();
-
-    if (authError || !user) {
-        window.location.href = "student-login.html";
-        return;
-    }
-
-    authUserId = user.id;
-
-    const { data: studentProfile } =
-        await supabaseClient.from("student_profiles").select("id").eq("user_id", user.id).single();
-
-    if (!studentProfile) {
-        container.innerHTML = `<p class="empty-note">Unable to load your student profile.</p>`;
-        return;
-    }
-
-    const { academicTermId, termNumber } = await getCurrentAcademicTermInfo(studentProfile.id);
-
-    if (!academicTermId) {
-        document.getElementById("termNoteContainer").innerHTML = `
-            <div class="term-note">⚠️ No current term could be determined for your account. Contact admin if courses are missing.</div>
-        `;
-    } else {
-        document.getElementById("termNoteContainer").innerHTML = `
-            <div class="term-note">📅 Showing courses registered for Term ${termNumber} only.</div>
-        `;
-    }
-
-    let enrollmentQuery = supabaseClient
-        .from("enrollments")
-        .select("courses ( id, code, name, credits )")
-        .eq("student_id", studentProfile.id)
-        .eq("status", "enrolled");
-
-    if (academicTermId) {
-        enrollmentQuery = enrollmentQuery.eq("academic_term_id", academicTermId);
-    }
-
-    const { data: enrollments } = await enrollmentQuery;
-
-    const courses = (enrollments || []).map(e => e.courses).filter(Boolean);
-
-    if (courses.length === 0) {
-        container.innerHTML = `<p class="empty-note">You are not registered for any courses this term yet. <a href="student-register-courses.html">Register for courses</a> to get started.</p>`;
-        return;
-    }
-
-    const courseIds = courses.map(c => c.id);
+    if (courseIds.length === 0) return { modules: [], lessons: [] };
 
     const { data: modules } =
         await supabaseClient
@@ -301,48 +292,54 @@ async function startPage() {
 
     (lessons || []).forEach(l => { lessonsById[l.id] = l; });
 
-    const lessonIds = (lessons || []).map(l => l.id);
+    return { modules: modules || [], lessons: lessons || [] };
 
-    const { data: progressRows } =
-        lessonIds.length > 0
-            ? await supabaseClient.from("lesson_progress").select("lesson_id, status").eq("student_id", user.id).in("lesson_id", lessonIds)
-            : { data: [] };
+}
 
-    completedLessonIds = new Set((progressRows || []).filter(p => p.status === "completed").map(p => p.lesson_id));
+
+function groupModulesAndLessons(modules, lessons) {
 
     const modulesByCourse = {};
-    (modules || []).forEach(m => {
+    modules.forEach(m => {
         if (!modulesByCourse[m.course_id]) modulesByCourse[m.course_id] = [];
         modulesByCourse[m.course_id].push(m);
     });
 
     const lessonsByModule = {};
-    (lessons || []).forEach(l => {
+    lessons.forEach(l => {
         if (!lessonsByModule[l.module_id]) lessonsByModule[l.module_id] = [];
         lessonsByModule[l.module_id].push(l);
     });
 
-    container.innerHTML = courses.map(course => {
+    return { modulesByCourse, lessonsByModule };
 
-        const courseModules = (modulesByCourse[course.id] || []).sort((a, b) => a.module_number - b.module_number);
+}
 
-        const allCourseLessons = courseModules.flatMap(m => lessonsByModule[m.id] || []);
-        const completedCount = allCourseLessons.filter(l => completedLessonIds.has(l.id)).length;
-        const pct = allCourseLessons.length > 0 ? Math.round((completedCount / allCourseLessons.length) * 100) : 0;
 
-        const modulesHtml = courseModules.map(module => {
+function buildModulesHtml(courseModules, lessonsByModule) {
 
-            const moduleLessons = (lessonsByModule[module.id] || []).sort((a, b) => a.lesson_number - b.lesson_number);
+    return courseModules
+        .slice()
+        .sort((a, b) => a.module_number - b.module_number)
+        .map(module => {
+
+            const moduleLessons = (lessonsByModule[module.id] || [])
+                .slice()
+                .sort((a, b) => a.lesson_number - b.lesson_number);
 
             const lessonsHtml = moduleLessons.length === 0
                 ? `<p class="empty-note" style="padding:6px 0;">No lessons added yet.</p>`
                 : moduleLessons.map(lesson => {
+
+                    const isPreview = readOnlyLessonIds.has(lesson.id);
                     const isDone = completedLessonIds.has(lesson.id);
+                    const icon = isPreview ? "📖" : (isDone ? "✅" : "⬜");
+
                     return `
                         <button type="button" class="lesson-row" onclick="toggleLesson('${lesson.id}')">
                             <span class="lesson-title">
                                 <span class="lesson-left">
-                                    <span class="check" id="check-${lesson.id}">${isDone ? "✅" : "⬜"}</span>
+                                    <span class="check" id="check-${lesson.id}">${icon}</span>
                                     Lesson ${lesson.lesson_number} — ${escapeHtml(lesson.title)}
                                 </span>
                                 <span class="toggle-arrow" id="arrow-${lesson.id}">▼</span>
@@ -350,6 +347,7 @@ async function startPage() {
                         </button>
                         <div class="lesson-content-panel" id="panel-${lesson.id}"></div>
                     `;
+
                 }).join("");
 
             return `
@@ -361,16 +359,209 @@ async function startPage() {
 
         }).join("");
 
+}
+
+
+async function startPage() {
+
+    const container = document.getElementById("coursesContainer");
+
+    const { data: { user }, error: authError } = await supabaseClient.auth.getUser();
+
+    if (authError || !user) {
+        window.location.href = "student-login.html";
+        return;
+    }
+
+    authUserId = user.id;
+
+    const { data: studentProfile } =
+        await supabaseClient
+            .from("student_profiles")
+            .select("id, programme_id, current_level_id")
+            .eq("user_id", user.id)
+            .single();
+
+    if (!studentProfile) {
+        container.innerHTML = `<p class="empty-note">Unable to load your student profile.</p>`;
+        return;
+    }
+
+    const { academicTermId, termNumber } = await getCurrentAcademicTermInfo(studentProfile.id);
+
+    if (!academicTermId) {
+        document.getElementById("termNoteContainer").innerHTML = `
+            <div class="term-note">⚠️ No current term could be determined for your account. Contact admin if courses are missing.</div>
+        `;
+    } else {
+        document.getElementById("termNoteContainer").innerHTML = `
+            <div class="term-note">📅 Showing courses registered for Term ${termNumber} first.</div>
+        `;
+    }
+
+    let enrollmentQuery = supabaseClient
+        .from("enrollments")
+        .select("courses ( id, code, name, credits )")
+        .eq("student_id", studentProfile.id)
+        .eq("status", "enrolled");
+
+    if (academicTermId) {
+        enrollmentQuery = enrollmentQuery.eq("academic_term_id", academicTermId);
+    }
+
+    const { data: enrollments } = await enrollmentQuery;
+
+    const courses = (enrollments || []).map(e => e.courses).filter(Boolean);
+
+    await renderCurrentCourses(courses, user.id);
+
+    // Study ahead is shown even if the student has no courses registered for the current term.
+    await loadStudyAhead(studentProfile, termNumber, courses.map(c => c.id));
+
+}
+
+
+async function renderCurrentCourses(courses, userId) {
+
+    const container = document.getElementById("coursesContainer");
+
+    if (courses.length === 0) {
+        container.innerHTML = `<p class="empty-note">You are not registered for any courses this term yet. <a href="student-register-courses.html">Register for courses</a> to get started.</p>`;
+        return;
+    }
+
+    const courseIds = courses.map(c => c.id);
+
+    const { modules, lessons } = await fetchModulesAndLessons(courseIds);
+
+    const lessonIds = lessons.map(l => l.id);
+
+    const { data: progressRows } =
+        lessonIds.length > 0
+            ? await supabaseClient.from("lesson_progress").select("lesson_id, status").eq("student_id", userId).in("lesson_id", lessonIds)
+            : { data: [] };
+
+    completedLessonIds = new Set((progressRows || []).filter(p => p.status === "completed").map(p => p.lesson_id));
+
+    const { modulesByCourse, lessonsByModule } = groupModulesAndLessons(modules, lessons);
+
+    container.innerHTML = courses.map(course => {
+
+        const courseModules = modulesByCourse[course.id] || [];
+
+        const allCourseLessons = courseModules.flatMap(m => lessonsByModule[m.id] || []);
+        const completedCount = allCourseLessons.filter(l => completedLessonIds.has(l.id)).length;
+        const pct = allCourseLessons.length > 0 ? Math.round((completedCount / allCourseLessons.length) * 100) : 0;
+
         return `
             <div class="course-card">
                 <h3>${escapeHtml(course.code)} — ${escapeHtml(course.name)}</h3>
                 <div class="course-meta">${completedCount} of ${allCourseLessons.length} lessons completed • ${course.credits || 0} credits</div>
                 <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${pct}%;"></div></div>
-                ${courseModules.length === 0 ? `<p class="empty-note">No modules added for this course yet.</p>` : modulesHtml}
+                ${courseModules.length === 0 ? `<p class="empty-note">No modules added for this course yet.</p>` : buildModulesHtml(courseModules, lessonsByModule)}
             </div>
         `;
 
     }).join("");
+
+}
+
+
+// ===== STUDY AHEAD: courses attached to this student's programme + year for LATER terms. =====
+// Same list the Course Registration page uses. Read-only — no progress tracking, no registration.
+async function loadStudyAhead(studentProfile, currentTermNumber, currentCourseIds) {
+
+    const section = document.getElementById("aheadContainer");
+
+    if (!studentProfile.programme_id || !studentProfile.current_level_id) return;
+
+    const { data: rows, error } =
+        await supabaseClient
+            .from("programme_courses")
+            .select("semester, courses ( id, code, name, credits )")
+            .eq("programme_id", studentProfile.programme_id)
+            .eq("academic_level_id", studentProfile.current_level_id)
+            .gt("semester", currentTermNumber || 0)
+            .order("semester");
+
+    if (error) {
+        section.innerHTML = `<p class="section-sub" style="margin-top:24px;">Upcoming-term notes could not be loaded: ${escapeHtml(error.message)}</p>`;
+        return;
+    }
+
+    const byTerm = {};
+    const seenCourseIds = new Set();
+
+    (rows || []).forEach(r => {
+
+        const course = r.courses;
+        if (!course) return;
+        if (seenCourseIds.has(course.id) || currentCourseIds.includes(course.id)) return;
+
+        seenCourseIds.add(course.id);
+
+        if (!byTerm[r.semester]) byTerm[r.semester] = [];
+        byTerm[r.semester].push(course);
+
+    });
+
+    const termNumbers = Object.keys(byTerm).map(Number).sort((a, b) => a - b);
+
+    if (termNumbers.length === 0) return;
+
+    const allCourseIds = termNumbers.flatMap(t => byTerm[t].map(c => c.id));
+
+    const { modules, lessons } = await fetchModulesAndLessons(allCourseIds);
+
+    lessons.forEach(l => readOnlyLessonIds.add(l.id));
+
+    const { modulesByCourse, lessonsByModule } = groupModulesAndLessons(modules, lessons);
+
+    const termsHtml = termNumbers.map(termNumber => {
+
+        const cardsHtml = byTerm[termNumber].map(course => {
+
+            const courseModules = modulesByCourse[course.id] || [];
+            const lessonCount = courseModules.reduce((sum, m) => sum + (lessonsByModule[m.id] || []).length, 0);
+
+            return `
+                <div class="course-card ahead-card">
+                    <div class="ahead-head" onclick="toggleAheadCourse('${course.id}')">
+                        <div>
+                            <h3>${escapeHtml(course.code)} — ${escapeHtml(course.name)}</h3>
+                            <div class="course-meta" style="margin-bottom:0;">${lessonCount} lesson${lessonCount === 1 ? "" : "s"} • ${course.credits || 0} credits • Tap to open</div>
+                        </div>
+                        <span class="toggle-arrow" id="aheadArrow-${course.id}">▼</span>
+                    </div>
+                    <div class="ahead-body" id="aheadBody-${course.id}">
+                        ${courseModules.length === 0 ? `<p class="empty-note">No notes have been added for this course yet.</p>` : buildModulesHtml(courseModules, lessonsByModule)}
+                    </div>
+                </div>
+            `;
+
+        }).join("");
+
+        return `<div class="term-heading">Term ${termNumber}</div>${cardsHtml}`;
+
+    }).join("");
+
+    section.innerHTML = `
+        <h3 class="section-title">📖 Study Ahead — Upcoming Terms</h3>
+        <p class="section-sub">Read the notes for your next terms early if you want to. You still register for these courses when the term starts.</p>
+        ${termsHtml}
+    `;
+
+}
+
+
+function toggleAheadCourse(courseId) {
+
+    const body = document.getElementById(`aheadBody-${courseId}`);
+    const arrow = document.getElementById(`aheadArrow-${courseId}`);
+    const isOpen = body.classList.contains("open");
+
+    body.classList.toggle("open", !isOpen);
+    arrow.textContent = isOpen ? "▼" : "▲";
 
 }
 
@@ -407,6 +598,7 @@ function renderLessonContent(lessonId, panel) {
     }
 
     const embedUrl = getYouTubeEmbedUrl(lesson.video_url);
+    const isPreview = readOnlyLessonIds.has(lessonId);
     const isDone = completedLessonIds.has(lessonId);
 
     let html = "";
@@ -433,7 +625,11 @@ function renderLessonContent(lessonId, panel) {
         html += `<p class="empty-note">No content has been added to this lesson yet.</p>`;
     }
 
-    html += `<button class="mark-complete-button" id="completeBtn-${lessonId}" onclick="markComplete('${lessonId}')" ${isDone ? "disabled" : ""}>${isDone ? "✓ Completed" : "Mark as Complete"}</button>`;
+    if (isPreview) {
+        html += `<div class="preview-note">📖 Study-ahead lesson — it belongs to a later term. You can read it any time. It will count towards your progress once you register for the course.</div>`;
+    } else {
+        html += `<button class="mark-complete-button" id="completeBtn-${lessonId}" onclick="markComplete('${lessonId}')" ${isDone ? "disabled" : ""}>${isDone ? "✓ Completed" : "Mark as Complete"}</button>`;
+    }
 
     panel.innerHTML = html;
 
